@@ -15,7 +15,6 @@ duration_ms=$(echo "$input" | jq -r '.cost.total_duration_ms // empty')
 api_ms=$(echo "$input" | jq -r '.cost.total_api_duration_ms // empty')
 lines_add=$(echo "$input" | jq -r '.cost.total_lines_added // empty')
 lines_rem=$(echo "$input" | jq -r '.cost.total_lines_removed // empty')
-branch=$(git -C "$cwd" --no-optional-locks rev-parse --abbrev-ref HEAD 2>/dev/null)
 used_pct=$(echo "$input" | jq -r '.context_window.used_percentage // empty')
 ctx_size=$(echo "$input" | jq -r '.context_window.context_window_size // empty')
 cur_in=$(echo "$input" | jq -r '.context_window.current_usage.input_tokens // empty')
@@ -37,28 +36,36 @@ if [ -z "$cur_in" ]; then
   exit 0
 fi
 
-# Git status (dirty/clean)
-git_dirty=""
-if [ -n "$cwd" ]; then
-  git_status=$(git -C "$cwd" --no-optional-locks status --porcelain 2>/dev/null | head -1)
-  if [ -n "$git_status" ]; then
-    git_dirty="△"
-  else
-    git_dirty="󰄬"
+# Git branch: read from .git/HEAD, never by running git. This script can run
+# outside the agent's sandbox on a directory the agent controls, and a repo's
+# own config can make git execute commands (core.fsmonitor, clean filters).
+# That is also why there is no dirty flag nor ahead/behind: both need git.
+branch=""
+dir="$cwd"
+while [ -n "$dir" ]; do
+  if [ -e "$dir/.git" ]; then
+    gitdir="$dir/.git"
+    if [ -f "$gitdir" ]; then
+      # Linked worktree or submodule: .git is a file, "gitdir: <path>"
+      IFS= read -r gitfile < "$gitdir"
+      gitdir="${gitfile#gitdir: }"
+      case "$gitdir" in /*) ;; *) gitdir="$dir/$gitdir" ;; esac
+    fi
+    if [ -f "$gitdir/HEAD" ]; then
+      IFS= read -r head < "$gitdir/HEAD"
+      case "$head" in
+        "ref: refs/heads/"*) branch="${head#ref: refs/heads/}" ;;
+        *) branch="${head:0:7}" ;;
+      esac
+    fi
+    break
   fi
-fi
-
-# Git ahead/behind
-git_ab=""
-if [ -n "$branch" ]; then
-  ab=$(git -C "$cwd" --no-optional-locks rev-list --left-right --count HEAD...@{upstream} 2>/dev/null)
-  if [ -n "$ab" ]; then
-    ahead=$(echo "$ab" | cut -f1)
-    behind=$(echo "$ab" | cut -f2)
-    [ "$ahead" -gt 0 ] 2>/dev/null && git_ab+="↑${ahead}"
-    [ "$behind" -gt 0 ] 2>/dev/null && git_ab+=" ↓${behind}"
-  fi
-fi
+  [ "$dir" = "/" ] && break
+  dir="${dir%/*}"
+  [ -z "$dir" ] && dir="/"
+done
+# The agent controls this text and it is printed with %b: keep only safe chars
+branch="${branch//[^A-Za-z0-9._\/+@-]/}"
 
 # Current time
 cur_time=$(date +%H:%M)
@@ -160,8 +167,7 @@ fi
 
 # Git branch + status + diff
 if [ -n "$branch" ]; then
-  git_text="${ICO_GIT} ${branch} ${git_dirty}"
-  [ -n "$git_ab" ] && git_text+=" ${git_ab}"
+  git_text="${ICO_GIT} ${branch}"
   if [ -n "$lines_add" ] || [ -n "$lines_rem" ]; then
     add=${lines_add:-0}
     rem=${lines_rem:-0}
