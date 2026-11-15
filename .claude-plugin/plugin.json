@@ -1,6 +1,6 @@
 {
   "name": "crystools-statusline",
-  "version": "0.2.23",
+  "version": "0.2.24",
   "description": "Status line with context window, git, cost, rate limits, and cache stats.",
   "author": {
     "name": "Crystian",
